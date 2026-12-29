@@ -1,7 +1,7 @@
 # aon-signin (vendored)
 
 Copy of the Node module from the private repo `AllorNothingHQ/aon-signin`, AoN Sign-In Spec 2.1.0
-(tag `v2.1.0`, commit `b038548`). The rules (`S-SETUP-2`, `S-CSRF-4`, ...) are in that repo's
+(tag `v2.1.1`, commit `ec4d2af`). The rules (`S-SETUP-2`, `S-CSRF-4`, ...) are in that repo's
 `SPEC.md`.
 
 Files, byte for byte as in the tag:

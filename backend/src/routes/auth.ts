@@ -327,9 +327,13 @@ authRouter.post("/change-password", requireAuth, requireSession, async (req: Aut
   const bad = policyError(newPassword);
   if (bad) return res.status(400).json({ error: `new ${bad}` });
   if (repeat !== undefined && repeat !== newPassword) return res.status(400).json({ error: "the two new passwords do not match" });
-  const r = await pool.query("SELECT password_hash, source FROM users WHERE id = $1", [req.userId]);
+  const r = await pool.query("SELECT username, email, password_hash, source FROM users WHERE id = $1", [req.userId]);
   if (r.rows[0]?.source === "sso") return res.status(400).json({ error: "This account signs in with single sign-on and has no password here." });
+  // Counted with the sign-in tries (S-RATE-1). A right password does not clear them: only a full sign-in does.
+  const key = limitKey(clientOf(req).client, r.rowCount ? loginOf(r.rows[0]) : "");
+  if (limiter.blocked(key)) return res.status(429).json({ error: "Too many failed tries. Try again in 15 minutes." });
   if (!r.rowCount || !(await verify(String(currentPassword ?? ""), r.rows[0].password_hash)).ok) {
+    limiter.fail(key);
     return res.status(401).json({ error: "current password incorrect" });
   }
   await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2", [await hashPassword(newPassword), req.userId]);

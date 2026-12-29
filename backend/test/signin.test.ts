@@ -217,6 +217,15 @@ test("fresh install: setup code, tunnel traffic, cookies, cross-site writes, tok
     assert.equal((await anon.req("GET", "/auth/oidc/start", { manual: true })).status, 404);
     assert.equal((await anon.req("GET", "/auth/oidc/callback?code=x&state=y", { manual: true })).status, 404);
   });
+
+  // Last: it blocks aon0829 for this address.
+  await t.test("10 wrong current passwords block the password change, also with the right one", async () => {
+    const c = new Client(server.base);
+    assert.equal((await c.req("POST", "/auth/login", { body: { username: "aon0829", password: PASSWORD } })).status, 200);
+    const change = (currentPassword: string) => c.req("POST", "/auth/change-password", { body: { currentPassword, newPassword: "a-brand-new-password" } });
+    for (let i = 0; i < 10; i++) assert.equal((await change("wrong-" + i)).status, 401);
+    assert.equal((await change(PASSWORD)).status, 429);
+  });
 });
 
 test("upgrade from a 1.0.x database: logins and data survive, bcrypt is re-hashed, no new account", { skip }, async (t) => {
