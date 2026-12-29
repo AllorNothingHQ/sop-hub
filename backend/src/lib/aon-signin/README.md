@@ -4,7 +4,9 @@ Copy of the Node module from the private repo `AllorNothingHQ/aon-signin`, AoN S
 (tag `v2.1.0`, commit `b038548`). The rules (`S-SETUP-2`, `S-CSRF-4`, ...) are in that repo's
 `SPEC.md`.
 
-Files, byte for byte as in the tag:
+On top of the tag: commit `a1d5dda` (`originAllowed` in `net.js` and its test), which becomes `v2.1.1`.
+
+Files, otherwise byte for byte as in the tag:
 
 - `node/*.js` and `node/package.json` -> this folder
 - `conformance/cases.json` -> `testdata/cases.json`
