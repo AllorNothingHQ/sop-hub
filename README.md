@@ -8,7 +8,7 @@ What you get:
 - **AI help, your choice.** Local Ollama or a cloud provider (Claude, OpenAI, or any compatible endpoint) can describe steps, write titles and rewrite text.
 - **Easy sharing.** Publish a read-only link, or export to PDF, HTML or Markdown.
 
-Image: [allornothing/sop-hub](https://hub.docker.com/r/allornothing/sop-hub) · Source: [aon082910/sop-hub](https://github.com/aon082910/sop-hub)
+Image: [allornothing/sop-hub](https://hub.docker.com/r/allornothing/sop-hub) · Source: [AllorNothingHQ/sop-hub](https://github.com/AllorNothingHQ/sop-hub)
 
 ## Install
 
@@ -143,4 +143,4 @@ line in the log. Leave it empty only when people reach SOP-Hub directly.
 
 ## Help
 
-[Open an issue](https://github.com/aon082910/sop-hub/issues). MIT licensed.
+[Open an issue](https://github.com/AllorNothingHQ/sop-hub/issues). MIT licensed.
