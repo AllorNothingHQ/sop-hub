@@ -7,6 +7,7 @@ import {
   signin,
   setup,
   limiter,
+  signups,
   limitKey,
   unclaimedCount,
   ensureSetupCode,
@@ -141,6 +142,13 @@ authRouter.post("/register", async (req, res) => {
     username ?? "",
   ]);
   if (taken.rowCount) return res.status(409).json({ error: "That email or username is already registered" });
+
+  // Counted before the hash, so requests sent at the same time cannot slip past the limit.
+  const from = clientOf(req).client;
+  if (signups.blocked(from)) {
+    return res.status(429).json({ error: "Too many new accounts from this address. Try again in an hour." });
+  }
+  signups.fail(from);
 
   const passwordHash = await hashPassword(password);
   const client = await pool.connect();

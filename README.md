@@ -37,6 +37,7 @@ The image runs on amd64 (Unraid, most PCs) and, since 1.1.1, on arm64 (Raspberry
 | `OIDC_REDIRECT_URL` | empty | Full callback address registered at the provider: `https://<your SOP-Hub address>/auth/oidc/callback` |
 | `OIDC_PROVIDER_2FA` | off | `on` only when the provider asks for its own second factor for this app (see below) |
 | `AI_DEFAULT_PROVIDER` | `ollama` | `ollama`, `anthropic`, `openai` or `custom` |
+| `AI_CALLS_PER_HOUR` | `200` | AI calls each account may make per hour. `0` means no limit |
 | `OLLAMA_BASE_URL` | `http://ollama:11434` | Where your Ollama lives |
 
 For cloud AI, set the matching `*_API_KEY` variable. `JWT_SECRET` is no longer used (since 1.1) and can be removed.
