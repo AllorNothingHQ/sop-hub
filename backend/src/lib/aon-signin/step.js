@@ -88,7 +88,7 @@ export class SecondStep {
    * Runs check(user) for the pending step of token. check verifies the code (totpVerify or useBackupCode)
    * and saves the new last step or the remaining backup codes.
    * Resolves { user, ok: true } for a right code (the step is used up: make the session), or
-   * { user, ok: false } for a wrong code (count it in the limiter; after maxTries the step ends).
+   * { user, ok: false } for a wrong code (a failed try for the limiter; after maxTries the step ends).
    * Rejects with StepEndedError (ask for the password again) or StepBusyError (not a wrong try). An error
    * from check is passed on; it is not a wrong try and the step stays.
    * @param {string} token

@@ -16,7 +16,7 @@ import { exportRouter } from "./routes/export.js";
 import { captureRouter } from "./routes/capture.js";
 import { uploadDir } from "./services/storage.js";
 import { uploadHeaders } from "./services/security.js";
-import { bootstrapAccounts, ensureSetupCode, writeGuard, referrerPolicy } from "./services/signin.js";
+import { bootstrapAccounts, ensureSetupCode, giveBackTries, writeGuard, referrerPolicy } from "./services/signin.js";
 import { loadKey } from "./services/secondStep.js";
 import { warmUp } from "./services/sso.js";
 
@@ -72,7 +72,8 @@ app.use(express.static(frontendDist));
 app.get(/^(?!\/(auth|workspaces|guides|public|steps|ai|export|capture|uploads|health)\b).*/, sendPage);
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  giveBackTries(req); // a fault says nothing about the password or code (S-RATE-5)
   console.error(err);
   const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
   // Server-side faults (database, file system) are logged, not described to the caller.

@@ -1,4 +1,4 @@
-// Single sign-on with OpenID Connect (AoN Sign-In Spec 2.1.0, section 11, S-OIDC-*). Off until OIDC_ISSUER,
+// Single sign-on with OpenID Connect (AoN Sign-In Spec 2.2.0, section 11, S-OIDC-*). Off until OIDC_ISSUER,
 // OIDC_CLIENT_ID and OIDC_REDIRECT_URL are set (plus OIDC_CLIENT_SECRET for a confidential client): until
 // then the sign-in page shows no button and the routes answer 404. The HTTP side (discovery, token request,
 // answer limits) is the shared module's lib/aon-signin/sso.js (S-OIDC-11); this file keeps the accounts.
