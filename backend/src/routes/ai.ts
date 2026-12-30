@@ -4,12 +4,14 @@ import path from "node:path";
 import { z } from "zod";
 import { pool } from "../db/pool.js";
 import { requireAuth, type AuthedRequest } from "../middleware/auth.js";
+import { aiLimit } from "../services/aiLimit.js";
 import { uploadDir } from "../services/storage.js";
 import { assertGuideAccess } from "./guides.js";
 import { generateText, generateVisionCaption, resolveProvider } from "../services/aiProvider.js";
 
 export const aiRouter = Router();
 aiRouter.use(requireAuth);
+aiRouter.use(aiLimit);
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",

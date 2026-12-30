@@ -55,6 +55,8 @@ export const setup = new SetupCode(
 
 // S-RATE-1: sign-in and setup failures, per client address and username.
 export const limiter = new Limiter();
+/** Open sign-up: at most 5 new accounts per client address per hour. */
+export const signups = new Limiter({ max: 5, windowMs: 60 * 60 * 1000, maxPerClient: -1 });
 
 /** Accounts with no password yet. Read from the database every time, never cached (S-SETUP-7). */
 export async function unclaimedCount(): Promise<number> {
