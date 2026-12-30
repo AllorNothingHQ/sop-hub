@@ -9,6 +9,7 @@ import {
   limiter,
   signups,
   limitKey,
+  countTry,
   unclaimedCount,
   ensureSetupCode,
   clientOf,
@@ -68,9 +69,10 @@ function loginName(body: any): string {
  * users and single sign-on accounts (S-PASS-5) and the re-hash of older hashes (S-PASS-3). Answers the
  * same for every failure. Does not clear the limiter: the caller does, after the second step if the
  * account has one (S-2FA-5). The limiter key uses the account's own name (its username, else its email),
- * so typing the username or the email counts toward one counter, at the password and at the code.
+ * so typing the username or the email counts toward one counter, at the password and at the code. The try is
+ * counted before the check (S-RATE-5) and returned as `tried`.
  */
-async function checkPassword(req: AuthedRequest, res: Response, event: string): Promise<{ user: UserRow; key: string } | undefined> {
+async function checkPassword(req: AuthedRequest, res: Response, event: string): Promise<{ user: UserRow; key: string; tried: { giveBack(): void } } | undefined> {
   const login = loginName(req.body);
   const password = req.body?.password;
   if (!login || typeof password !== "string" || !password) {
@@ -80,7 +82,8 @@ async function checkPassword(req: AuthedRequest, res: Response, event: string): 
   const { client } = clientOf(req);
   const user = await findUser(login);
   const key = limitKey(client, user ? loginOf(user) : login);
-  if (limiter.blocked(key)) {
+  const tried = countTry(req, key);
+  if (!tried) {
     logSignin(`${event} refused`, login, client, "rate-limited");
     res.status(429).json({ error: "Too many failed sign-ins. Try again in 15 minutes." });
     return undefined;
@@ -89,7 +92,6 @@ async function checkPassword(req: AuthedRequest, res: Response, event: string): 
   if (user && user.password_hash && user.source !== "sso") result = await verify(password, user.password_hash);
   else await verifyDummy(password);
   if (!result.ok) {
-    limiter.fail(key);
     const why = !user ? "unknown user" : user.source === "sso" ? "single sign-on account" : user.password_hash ? "wrong password" : "no password yet";
     logSignin(`${event} failed`, login, client, why);
     res.status(401).json({ error: "Wrong username or password." }); // S-RATE-3: same answer for every case
@@ -102,7 +104,7 @@ async function checkPassword(req: AuthedRequest, res: Response, event: string): 
       user!.password_hash,
     ]);
   }
-  return { user: user!, key };
+  return { user: user!, key, tried };
 }
 
 // What the sign-in page needs to know. Never includes the setup code or a username (S-SETUP-3, S-RATE-3).
@@ -180,18 +182,18 @@ authRouter.post("/register", async (req, res) => {
 authRouter.post("/login", async (req: AuthedRequest, res) => {
   const checked = await checkPassword(req, res, "sign-in");
   if (!checked) return;
-  const { user, key } = checked;
+  const { user, key, tried } = checked;
   const { client } = clientOf(req);
   // S-2FA-5: with the second step on, a right password makes no session yet but a pending step (5 minutes,
   // token in an HttpOnly cookie). The right password counts as a try and the counter is cleared only after
   // a right code, so knowing the password does not give unlimited code guesses.
   if (second.isOn(user)) {
-    limiter.fail(key);
     try {
       second.beginStep(req, res, user);
     } catch (err) {
-      if (err instanceof PendingFullError) return res.status(503).json({ error: "Too many sign-ins are waiting. Try again in a few minutes." });
-      throw err;
+      if (!(err instanceof PendingFullError)) throw err;
+      tried.giveBack();
+      return res.status(503).json({ error: "Too many sign-ins are waiting. Try again in a few minutes." });
     }
     logSignin("sign-in password ok, waiting for the second step", loginOf(user), client);
     return res.json({ second_step: true });
@@ -222,7 +224,8 @@ authRouter.post("/login/code", async (req: AuthedRequest, res) => {
   }
   const name = loginOf(user);
   const key = limitKey(client, name);
-  if (limiter.blocked(key)) {
+  const tried = countTry(req, key);
+  if (!tried) {
     logSignin("second step refused", name, client, "rate-limited");
     return res.status(429).json({ error: "Too many failed tries. Try again in 15 minutes." });
   }
@@ -236,12 +239,12 @@ authRouter.post("/login/code", async (req: AuthedRequest, res) => {
       return used !== null;
     });
   } catch (err) {
+    tried.giveBack(); // the code was not checked
     if (err instanceof StepBusyError) return res.status(409).json({ error: "That code is being checked. Try again in a moment." });
     if (err instanceof StepEndedError) return ended("That sign-in has ended. Enter your password again.");
     throw err;
   }
   if (!result.ok) {
-    limiter.fail(key);
     logSignin("second step failed", name, client, "wrong code");
     if (second.steps.peek(token) === null) return ended("Too many wrong codes. Enter your password again.");
     return res.status(401).json({ error: "That code is not right." });
@@ -268,14 +271,14 @@ authRouter.post("/setup", async (req: AuthedRequest, res) => {
   }
   if (!login || typeof code !== "string" || !code) return res.status(400).json({ error: "username and setup code required" });
   const key = limitKey(client, login);
-  if (limiter.blocked(key)) {
+  const tried = countTry(req, key);
+  if (!tried) {
     logSignin("setup refused", login, client, "rate-limited");
     return res.status(429).json({ error: "Too many failed tries. Try again in 15 minutes." });
   }
   const found = await findUser(login);
   const user = found && found.password_hash === "" ? found : undefined;
   if (!user) {
-    limiter.fail(key);
     logSignin("setup failed", login, client, "no such account waiting");
     return res.status(401).json({ error: "Wrong username or setup code." });
   }
@@ -291,13 +294,13 @@ authRouter.post("/setup", async (req: AuthedRequest, res) => {
       await pool.query("DELETE FROM sessions WHERE user_id = $1", [user.id]);
     });
   } catch (err) {
-    // Not a wrong try: the code stays valid and the limiter does not count it.
+    // Not a wrong try: the code stays valid and the try is given back.
+    tried.giveBack();
     if (err instanceof SetupBusyError) return res.status(409).json({ error: "Another setup is running. Try again in a moment." });
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
     throw err;
   }
   if (!claimed) {
-    limiter.fail(key);
     logSignin("setup failed", login, client, "wrong code");
     return res.status(401).json({ error: "Wrong username or setup code." });
   }
@@ -339,11 +342,12 @@ authRouter.post("/change-password", requireAuth, requireSession, async (req: Aut
   if (r.rows[0]?.source === "sso") return res.status(400).json({ error: "This account signs in with single sign-on and has no password here." });
   // Counted with the sign-in tries (S-RATE-1). A right password does not clear them: only a full sign-in does.
   const key = limitKey(clientOf(req).client, r.rowCount ? loginOf(r.rows[0]) : "");
-  if (limiter.blocked(key)) return res.status(429).json({ error: "Too many failed tries. Try again in 15 minutes." });
+  const tried = countTry(req, key);
+  if (!tried) return res.status(429).json({ error: "Too many failed tries. Try again in 15 minutes." });
   if (!r.rowCount || !(await verify(String(currentPassword ?? ""), r.rows[0].password_hash)).ok) {
-    limiter.fail(key);
     return res.status(401).json({ error: "current password incorrect" });
   }
+  tried.giveBack();
   await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2", [await hashPassword(newPassword), req.userId]);
   await endOtherSessions(req.userId!, req.sessionHash);
   logSignin("password changed", req.userId, clientOf(req).client);
@@ -364,7 +368,6 @@ authRouter.post("/extension-token", async (req: AuthedRequest, res) => {
     const code = req.body?.code;
     const used = typeof code === "string" && code.trim() ? await second.checkCode(user.id, code) : null;
     if (!used) {
-      limiter.fail(key);
       logSignin("extension sign-in failed", loginOf(user), client, code ? "wrong code" : "code missing");
       return res.status(401).json({ error: "This account has a second step: enter the code from your authenticator app.", second_step: true });
     }

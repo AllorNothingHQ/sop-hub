@@ -104,7 +104,7 @@ export class SetupCode {
    * only if fn resolves; if fn throws, the code stays valid, the try is not counted, and the error
    * is rethrown.
    *
-   * Resolves true when claimed, false for a wrong code or no code waiting (count it in the limiter).
+   * Resolves true when claimed, false for a wrong code or no code waiting (a failed try for the limiter).
    * Rejects with SetupBusyError while another claim is waiting for its fn. The code is checked before
    * the first await, so two requests cannot both pass.
    * @param {string} input

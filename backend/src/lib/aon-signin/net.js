@@ -15,6 +15,7 @@ import { isIP } from 'node:net';
  * @property {string} [method] HTTP method, for example "POST"
  * @property {string} [host] the Host header (or HTTP/2 :authority)
  * @property {boolean} [tls] true when the connection itself is TLS
+ * @property {string[]} [rawHeaders] Node's req.rawHeaders (name, value, name, value, ...): shows repeated lines
  */
 
 /**
@@ -332,14 +333,20 @@ export class Proxies {
   }
 
   /**
-   * Returns the username from the proxy sign-in header (S-PROXY-1). It is "" unless header is set and
-   * the peer is a trusted proxy. The app must still check that the user exists and is active, and must
+   * Returns the username from the proxy sign-in header (S-PROXY-1). It is "" unless header is set, the
+   * peer is a trusted proxy and the header appears exactly once: of two lines, one may come from the
+   * client. Node joins repeated lines (or drops all but the first), so only a request with rawHeaders, as
+   * fromNode builds it, shows them. The app must still check that the user exists and is active, and must
    * never create users or grant admin from it (S-PROXY-2).
    * @param {RequestInfo} req
    * @param {string | undefined | null} header the AUTH_PROXY_HEADER setting, for example "Remote-User"
    */
   proxyUser(req, header) {
     if (!header || !this.trusted(peerIP(req.remoteAddr))) return '';
+    const lower = header.toLowerCase();
+    const lines = (req.rawHeaders ?? []).filter((name, i) => i % 2 === 0 && name.toLowerCase() === lower).length;
+    const value = /** @type {Record<string, unknown>} */ (req.headers)?.[lower];
+    if (lines > 1 || (Array.isArray(value) && value.length > 1)) return '';
     return getHeader(req.headers, header).trim();
   }
 
@@ -482,5 +489,6 @@ export function fromNode(req) {
     remoteAddr: req.socket?.remoteAddress ?? '',
     headers: h,
     tls: Boolean(/** @type {import('node:tls').TLSSocket} */ (req.socket)?.encrypted),
+    ...(req.rawHeaders && { rawHeaders: req.rawHeaders }),
   };
 }

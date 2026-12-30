@@ -1,4 +1,4 @@
-// The second step with an authenticator app (AoN Sign-In Spec 2.1.0, section 12, S-2FA-*): the secret at
+// The second step with an authenticator app (AoN Sign-In Spec 2.2.0, section 12, S-2FA-*): the secret at
 // rest, the code check with its replay guard, backup codes and the pending second step after a right
 // password. Optional per account: it is on when users.totp_secret is set. Single sign-on accounts never use
 // it (the provider asks for its own second factor, S-OIDC-10).
@@ -7,7 +7,7 @@ import path from "node:path";
 import type { Request, Response } from "express";
 import { pool } from "../db/pool.js";
 import { Sealer, keyPath } from "../lib/aon-signin/seal.js";
-import { signin, limiter, limitKey, clientOf, logSignin, readCookie, setCookie, loginOf, type UserRow } from "./signin.js";
+import { signin, limiter, limitKey, countTry, clientOf, logSignin, readCookie, setCookie, loginOf, type UserRow } from "./signin.js";
 
 const { SecondStep, totpVerify, useBackupCode } = signin;
 
@@ -212,14 +212,13 @@ export async function proveOwner(
   const { client } = clientOf(req);
   const name = loginOf(user);
   const key = limitKey(client, name);
-  if (limiter.blocked(key)) return { status: 429, error: "Too many failed tries. Try again in 15 minutes." };
   const { password, code } = body ?? {};
   if (typeof password !== "string" || typeof code !== "string") return { status: 400, error: "password and code required" };
+  if (!countTry(req, key)) return { status: 429, error: "Too many failed tries. Try again in 15 minutes." };
   const ok = user.source !== "sso" && user.password_hash !== "" && (await signin.verify(password, user.password_hash)).ok;
   let kind: CodeKind | null = null;
   if (ok) kind = (await useTotpCode(user.id, code)) ? "code" : backupOk && (await useBackup(user.id, code)) ? "backup code" : null;
   if (!kind) {
-    limiter.fail(key);
     logSignin("account check failed", name, client, "wrong password or code");
     return { status: 401, error: "The password or the code is not right." };
   }

@@ -55,6 +55,25 @@ export const setup = new SetupCode(
 
 // S-RATE-1: sign-in and setup failures, per client address and username.
 export const limiter = new Limiter();
+
+type Try = NonNullable<ReturnType<Limiter["attempt"]>>;
+const tries = new WeakMap<Request, Try[]>();
+
+// S-RATE-5: counts a try before the slow check, in the same step that looks whether the key is blocked, so tries
+// that arrive together cannot all pass. null: too many tries. A wrong password or code leaves the try counted and
+// limiter.success clears it. A handler that ends without an answer about the password or code calls giveBack();
+// giveBackTries does it for an unexpected error (the error handler in index.ts).
+export function countTry(req: Request, key: string): Try | null {
+  const tried = limiter.attempt(key);
+  if (tried) tries.set(req, [...(tries.get(req) ?? []), tried]);
+  return tried;
+}
+
+/** Gives back the tries this request counted. Does nothing for a try that limiter.success cleared. */
+export function giveBackTries(req: Request): void {
+  for (const tried of tries.get(req) ?? []) tried.giveBack();
+}
+
 /** Open sign-up: at most 5 new accounts per client address per hour. */
 export const signups = new Limiter({ max: 5, windowMs: 60 * 60 * 1000, maxPerClient: -1 });
 
