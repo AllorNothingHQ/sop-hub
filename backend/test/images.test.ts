@@ -114,3 +114,28 @@ test("HTML and Markdown exports carry their screenshots inside the file", { skip
     assert.match(r.text, /Step 5: Test step/);
   }
 });
+
+test("the guide chat sends the newest 20 messages, oldest first", { skip }, async () => {
+  const guideId = await newGuide();
+  await query(
+    db,
+    `INSERT INTO guide_chat_messages (guide_id, role, content, created_at)
+     SELECT $1, CASE WHEN n % 2 = 1 THEN 'user' ELSE 'assistant' END, 'message ' || n, now() - interval '1 hour' + n * interval '1 minute'
+     FROM generate_series(1, 30) n`,
+    [guideId]
+  );
+  const ask = async (message: string) => {
+    const r = await me.req("POST", "/ai/chat", { body: { guideId, message, provider: "custom" } });
+    assert.equal(r.status, 200, r.text);
+    return aiMessages.slice(1); // without the system message
+  };
+  const numbers = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `message ${from + i}`);
+  assert.deepEqual((await ask("question")).map((m) => m.content), [...numbers(11, 30), "question"]);
+
+  // A failed AI call leaves a question without an answer, so 20 messages can start with an answer. Anthropic
+  // refuses a conversation that does not start with the user.
+  await query(db, "DELETE FROM guide_chat_messages WHERE guide_id = $1 AND content = 'test answer'", [guideId]);
+  const next = await ask("again");
+  assert.equal(next[0].role, "user");
+  assert.deepEqual(next.map((m) => m.content), [...numbers(13, 30), "question", "again"]);
+});

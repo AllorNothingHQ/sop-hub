@@ -158,10 +158,13 @@ aiRouter.post("/chat", async (req: AuthedRequest, res) => {
   const guide = await assertGuideAccess(req.userId!, guideId);
   if (!guide) return res.status(404).json({ error: "Guide not found" });
   const steps = await pool.query<any>("SELECT position, title, instruction FROM steps WHERE guide_id = $1 ORDER BY position", [guideId]);
-  const history = await pool.query<any>(
-    "SELECT role, content FROM guide_chat_messages WHERE guide_id = $1 ORDER BY created_at ASC LIMIT 20",
+  const newest = await pool.query<any>(
+    "SELECT role, content FROM guide_chat_messages WHERE guide_id = $1 ORDER BY created_at DESC LIMIT 20",
     [guideId]
   );
+  const history = newest.rows.reverse();
+  // The conversation must start with the user (Anthropic refuses it otherwise).
+  while (history[0]?.role === "assistant") history.shift();
 
   await pool.query(
     "INSERT INTO guide_chat_messages (guide_id, user_id, role, content) VALUES ($1, $2, 'user', $3)",
@@ -176,7 +179,7 @@ aiRouter.post("/chat", async (req: AuthedRequest, res) => {
         role: "system",
         content: `You answer questions about the following process guide titled "${guide.title}". Only use this content:\n${stepList}`,
       },
-      ...history.rows.map((h) => ({ role: h.role as "user" | "assistant", content: h.content })),
+      ...history.map((h) => ({ role: h.role as "user" | "assistant", content: h.content })),
       { role: "user", content: message },
     ],
   });
