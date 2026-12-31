@@ -1,10 +1,9 @@
 import { Router } from "express";
-import path from "node:path";
 import PDFDocument from "pdfkit";
 import { pool } from "../db/pool.js";
 import { requireAuth, type AuthedRequest } from "../middleware/auth.js";
 import { assertGuideAccess } from "./guides.js";
-import { uploadDir } from "../services/storage.js";
+import { stepImageDataUri, stepImageForPdf } from "../services/stepImages.js";
 import { readBrand, renderGuidePdf, typstAvailable } from "../services/typstExport.js";
 
 export const exportRouter = Router();
@@ -23,10 +22,16 @@ exportRouter.get("/:id/markdown", async (req: AuthedRequest, res) => {
   const { guide, steps } = data;
 
   let md = `# ${guide.title}\n\n${guide.description}\n\n`;
-  steps.forEach((s, i) => {
+  // The images are embedded, so the file works on its own. Their long data goes to the end to keep the text readable.
+  let imageData = "";
+  for (const [i, s] of steps.entries()) {
     md += `## Step ${i + 1}: ${s.title}\n\n${s.instruction}\n\n`;
-    if (s.image_path) md += `![Step ${i + 1} screenshot](${s.image_path})\n\n`;
-  });
+    const image = s.image_path ? await stepImageDataUri(s.image_path) : null;
+    if (!image) continue;
+    md += `![Step ${i + 1} screenshot][sophub-image-${i + 1}]\n\n`;
+    imageData += `[sophub-image-${i + 1}]: ${image}\n`;
+  }
+  md += imageData;
 
   res.setHeader("Content-Type", "text/markdown");
   res.setHeader("Content-Disposition", `attachment; filename="${slugify(guide.title)}.md"`);
@@ -38,13 +43,14 @@ exportRouter.get("/:id/html", async (req: AuthedRequest, res) => {
   if (!data) return res.status(404).json({ error: "Guide not found" });
   const { guide, steps } = data;
 
+  const images = await Promise.all(steps.map((s) => (s.image_path ? stepImageDataUri(s.image_path) : null)));
   const stepsHtml = steps
     .map(
       (s, i) => `
       <section class="step">
         <h2>Step ${i + 1}: ${escapeHtml(s.title)}</h2>
         <p>${escapeHtml(s.instruction)}</p>
-        ${s.image_path ? `<img src="/uploads/${s.image_path}" alt="Step ${i + 1} screenshot" />` : ""}
+        ${images[i] ? `<img src="${images[i]}" alt="Step ${i + 1} screenshot" />` : ""}
       </section>`
     )
     .join("\n");
@@ -94,6 +100,9 @@ exportRouter.get("/:id/pdf", async (req: AuthedRequest, res) => {
     }
   }
 
+  const images: (Buffer | null)[] = [];
+  for (const s of steps) images.push(s.image_path ? await stepImageForPdf(s.image_path) : null);
+
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `attachment; filename="${slugify(guide.title)}.pdf"`);
 
@@ -109,12 +118,13 @@ exportRouter.get("/:id/pdf", async (req: AuthedRequest, res) => {
     doc.fillColor("#000").fontSize(16).text(`Step ${i + 1}: ${s.title}`);
     doc.moveDown(0.25);
     doc.fontSize(11).fillColor("#333").text(s.instruction);
-    if (s.image_path) {
+    const image = images[i];
+    if (image) {
       try {
         doc.moveDown(0.25);
-        doc.image(path.join(uploadDir(), s.image_path), { width: 400 });
+        doc.image(image, { width: 400 });
       } catch {
-        // Skip images that fail to load (e.g. unsupported format).
+        // Skip images that PDFKit cannot read.
       }
     }
     doc.moveDown();

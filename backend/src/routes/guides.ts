@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import { z } from "zod";
 import { pool } from "../db/pool.js";
 import { requireAuth, type AuthedRequest } from "../middleware/auth.js";
+import { deleteStepImages } from "../services/stepImages.js";
 
 export const guidesRouter = Router();
 guidesRouter.use(requireAuth);
@@ -130,7 +131,10 @@ guidesRouter.patch("/:id", async (req: AuthedRequest, res) => {
 guidesRouter.delete("/:id", async (req: AuthedRequest, res) => {
   const guide = await assertGuideAccess(req.userId!, req.params.id);
   if (!guide) return res.status(404).json({ error: "Guide not found" });
+  // Deleting the guide deletes its steps too, so read their screenshots first.
+  const steps = await pool.query<{ image_path: string | null }>("SELECT image_path FROM steps WHERE guide_id = $1", [guide.id]);
   await pool.query("DELETE FROM guides WHERE id = $1", [guide.id]);
+  await deleteStepImages(steps.rows.map((s) => s.image_path));
   res.status(204).send();
 });
 
