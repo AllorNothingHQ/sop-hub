@@ -139,3 +139,20 @@ test("the guide chat sends the newest 20 messages, oldest first", { skip }, asyn
   assert.equal(next[0].role, "user");
   assert.deepEqual(next.map((m) => m.content), [...numbers(13, 30), "question", "again"]);
 });
+
+test("the plain PDF contains WebP and GIF screenshots", { skip }, async () => {
+  const hasImage = async (type: string, data: Buffer) => {
+    const guideId = await newGuide();
+    await addStep(guideId, data, type);
+    const r = await fetch(`${server.base}/export/guides/${guideId}/pdf`, { headers: { cookie: me.cookie } });
+    assert.equal(r.status, 200);
+    const pdf = Buffer.from(await r.arrayBuffer()).toString("latin1");
+    assert.match(pdf, /%%EOF\s*$/);
+    return pdf.includes("/Subtype /Image");
+  };
+  assert.equal(await hasImage("image/png", await canvas("red").png().toBuffer()), true);
+  assert.equal(await hasImage("image/jpeg", await canvas("red").jpeg().toBuffer()), true);
+  assert.equal(await hasImage("image/webp", await canvas("red").webp().toBuffer()), true, "WebP");
+  assert.equal(await hasImage("image/gif", await canvas("red").gif().toBuffer()), true, "GIF");
+  assert.equal(await hasImage("image/png", Buffer.from("not an image")), false, "a broken file is left out");
+});

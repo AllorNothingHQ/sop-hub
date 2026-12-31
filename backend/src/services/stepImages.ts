@@ -1,5 +1,6 @@
 import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
+import sharp from "sharp";
 import { IMAGE_TYPES } from "./security.js";
 import { uploadDir } from "./storage.js";
 
@@ -27,6 +28,18 @@ export async function stepImageDataUri(name: string): Promise<string | null> {
     return `data:${type};base64,${data.toString("base64")}`;
   } catch (err) {
     console.error(`Export: could not read the screenshot ${name}:`, err);
+    return null;
+  }
+}
+
+/** The screenshot in a format PDFKit reads: PNG and JPEG as stored, anything else (WebP, GIF) as PNG. Null when unreadable. */
+export async function stepImageForPdf(name: string): Promise<Buffer | null> {
+  try {
+    const data = await readFile(path.join(uploadDir(), path.basename(name)));
+    const { format } = await sharp(data).metadata();
+    return format === "png" || format === "jpeg" ? data : await sharp(data).png().toBuffer();
+  } catch (err) {
+    console.error(`PDF export: could not read the screenshot ${name}:`, err);
     return null;
   }
 }
