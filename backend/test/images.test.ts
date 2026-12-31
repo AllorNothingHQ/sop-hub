@@ -1,0 +1,92 @@
+// Screenshots through their whole life: deleting, exporting and redacting them. Also what the guide chat
+// sends to the AI provider (a stand-in server here, never a real one).
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import sharp from "sharp";
+import { Client, claim, createDb, dropDb, query, skip, startServer, type Server } from "./helpers.js";
+
+const PASSWORD = "pw-" + crypto.randomBytes(12).toString("base64url");
+const canvas = (background: string, width = 60, height = 40) => sharp({ create: { width, height, channels: 3, background } });
+
+let db: string;
+let server: Server;
+let uploads: string;
+let me: Client;
+let workspaceId: string;
+let ai: http.Server;
+let aiMessages: { role: string; content: string }[] = [];
+
+test.before(async () => {
+  if (skip) return;
+  ai = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      aiMessages = JSON.parse(body).messages;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ choices: [{ message: { content: "test answer" } }] }));
+    });
+  });
+  await new Promise<void>((r) => ai.listen(0, "127.0.0.1", r));
+  uploads = fs.mkdtempSync(path.join(os.tmpdir(), "sophub-uploads-"));
+  db = await createDb();
+  server = await startServer(db, {
+    UPLOAD_DIR: uploads,
+    CUSTOM_OPENAI_BASE_URL: `http://127.0.0.1:${(ai.address() as AddressInfo).port}/v1`,
+    CUSTOM_OPENAI_API_KEY: "",
+    CUSTOM_OPENAI_MODEL: "test-model",
+  });
+  me = new Client(server.base);
+  await claim(server, me, "aon0829", PASSWORD);
+  workspaceId = (await me.req("GET", "/workspaces")).json.workspaces[0].id;
+});
+
+test.after(async () => {
+  if (skip) return;
+  await server?.stop();
+  ai?.close();
+  await dropDb(db);
+  fs.rmSync(uploads, { recursive: true, force: true });
+});
+
+async function newGuide(title = "Test guide"): Promise<string> {
+  const r = await me.req("POST", "/guides", { body: { workspaceId, title } });
+  assert.equal(r.status, 201, r.text);
+  return r.json.guide.id;
+}
+
+async function addStep(guideId: string, image: Buffer, type: string): Promise<{ id: string; image_path: string }> {
+  const form = new FormData();
+  form.set("guideId", guideId);
+  form.set("title", "Test step");
+  form.set("image", new Blob([new Uint8Array(image)], { type }), "shot");
+  const r = await fetch(server.base + "/steps", { method: "POST", headers: { cookie: me.cookie, "x-aon-request": "1" }, body: form });
+  const text = await r.text();
+  assert.equal(r.status, 201, text);
+  return JSON.parse(text).step;
+}
+
+const uploadStatus = async (name: string) => (await fetch(`${server.base}/uploads/${name}`)).status;
+
+test("deleting a step or a guide deletes its screenshots, and only those", { skip }, async () => {
+  const png = await canvas("red").png().toBuffer();
+  const [guideId, otherId] = [await newGuide(), await newGuide()];
+  const [a, b, c] = [await addStep(guideId, png, "image/png"), await addStep(guideId, png, "image/png"), await addStep(guideId, png, "image/png")];
+  const other = await addStep(otherId, png, "image/png");
+  assert.equal(await uploadStatus(a.image_path), 200);
+
+  assert.equal((await me.req("DELETE", `/steps/${a.id}`)).status, 204);
+  assert.equal(await uploadStatus(a.image_path), 404, "the deleted step's screenshot");
+  assert.equal(await uploadStatus(b.image_path), 200, "another step of the guide");
+
+  fs.rmSync(path.join(uploads, c.image_path)); // a file that is already gone does not stop the delete
+  assert.equal((await me.req("DELETE", `/guides/${guideId}`)).status, 204);
+  assert.equal(await uploadStatus(b.image_path), 404, "the deleted guide's screenshot");
+  assert.equal(await uploadStatus(other.image_path), 200, "another guide");
+});
