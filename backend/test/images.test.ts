@@ -156,3 +156,23 @@ test("the plain PDF contains WebP and GIF screenshots", { skip }, async () => {
   assert.equal(await hasImage("image/gif", await canvas("red").gif().toBuffer()), true, "GIF");
   assert.equal(await hasImage("image/png", Buffer.from("not an image")), false, "a broken file is left out");
 });
+
+test("redaction covers the place the user marked, also on a photo with EXIF rotation", { skip }, async () => {
+  for (const orientation of [1, 3, 6, 8]) {
+    const photo = await canvas("white", 200, 100).jpeg().withMetadata({ orientation }).toBuffer();
+    const step = await addStep(await newGuide(), photo, "image/jpeg");
+    const turned = orientation >= 5; // the browser shows it upright: 100 wide, 200 high
+    const [width, height] = turned ? [100, 200] : [200, 100];
+
+    // The top left corner as shown in the browser.
+    const r = await me.req("POST", `/steps/${step.id}/redact`, { body: { rects: [{ xPct: 0, yPct: 0, wPct: 40, hPct: 20 }] } });
+    assert.equal(r.status, 200, r.text);
+
+    const shown = await sharp(fs.readFileSync(path.join(uploads, step.image_path))).rotate().raw().toBuffer({ resolveWithObject: true });
+    assert.deepEqual([shown.info.width, shown.info.height], [width, height], `orientation ${orientation}: still upright`);
+    const at = (xPct: number, yPct: number) =>
+      shown.data[(Math.floor((yPct / 100) * height) * width + Math.floor((xPct / 100) * width)) * shown.info.channels];
+    assert.ok(at(5, 5) < 30 && at(35, 15) < 30, `orientation ${orientation}: marked place is black`);
+    for (const [x, y] of [[60, 5], [5, 40], [95, 5], [5, 95], [95, 95]]) assert.ok(at(x, y) > 225, `orientation ${orientation}: ${x},${y} stays visible`);
+  }
+});

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import path from "node:path";
-import { rename } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import sharp from "sharp";
 import { pool } from "../db/pool.js";
 import { requireAuth, type AuthedRequest } from "../middleware/auth.js";
@@ -100,9 +100,9 @@ stepsRouter.post("/:id/redact", async (req: AuthedRequest, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
   const filePath = path.join(uploadDir(), step.image_path);
-  const meta = await sharp(filePath).metadata();
-  const width = meta.width ?? 0;
-  const height = meta.height ?? 0;
+  const original = await readFile(filePath);
+  // The rects refer to the image as the browser shows it: turned upright by the photo's EXIF rotation.
+  const { width, height } = (await sharp(original).metadata()).autoOrient;
 
   const rectsSvg = parsed.data.rects
     .map((r) => {
@@ -116,7 +116,7 @@ stepsRouter.post("/:id/redact", async (req: AuthedRequest, res) => {
   const overlay = Buffer.from(`<svg width="${width}" height="${height}">${rectsSvg}</svg>`);
 
   const tmpPath = `${filePath}.redact-tmp`;
-  await sharp(filePath).composite([{ input: overlay }]).toFile(tmpPath);
+  await sharp(original).rotate().composite([{ input: overlay }]).toFile(tmpPath);
   await rename(tmpPath, filePath);
 
   const result = await pool.query(
