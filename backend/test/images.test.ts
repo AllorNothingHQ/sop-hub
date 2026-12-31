@@ -90,3 +90,27 @@ test("deleting a step or a guide deletes its screenshots, and only those", { ski
   assert.equal(await uploadStatus(b.image_path), 404, "the deleted guide's screenshot");
   assert.equal(await uploadStatus(other.image_path), 200, "another guide");
 });
+
+test("HTML and Markdown exports carry their screenshots inside the file", { skip }, async () => {
+  const guideId = await newGuide();
+  const images = [
+    { type: "image/png", data: await canvas("red").png().toBuffer() },
+    { type: "image/jpeg", data: await canvas("red").jpeg().toBuffer() },
+    { type: "image/webp", data: await canvas("red").webp().toBuffer() },
+    { type: "image/gif", data: await canvas("red").gif().toBuffer() },
+  ];
+  for (const { type, data } of images) await addStep(guideId, data, type);
+  const lost = await addStep(guideId, images[0].data, "image/png");
+  fs.rmSync(path.join(uploads, lost.image_path));
+
+  for (const format of ["html", "markdown"]) {
+    const r = await me.req("GET", `/export/guides/${guideId}/${format}`);
+    assert.equal(r.status, 200, r.text);
+    for (const { type, data } of images) {
+      assert.ok(r.text.includes(`data:${type};base64,${data.toString("base64")}`), `${format}: ${type}`);
+    }
+    assert.equal(r.text.includes("/uploads/"), false, `${format}: no link back to the server`);
+    assert.equal(r.text.includes(lost.image_path), false, `${format}: no broken link for a lost file`);
+    assert.match(r.text, /Step 5: Test step/);
+  }
+});

@@ -1,5 +1,6 @@
-import { unlink } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
+import { IMAGE_TYPES } from "./security.js";
 import { uploadDir } from "./storage.js";
 
 /**
@@ -14,5 +15,18 @@ export async function deleteStepImages(names: (string | null)[]): Promise<void> 
     } catch (err: any) {
       if (err?.code !== "ENOENT") console.error(`Could not delete the screenshot ${name}:`, err);
     }
+  }
+}
+
+/** The screenshot as a data: URI, so an exported file does not depend on the server. Null when the file is gone. */
+export async function stepImageDataUri(name: string): Promise<string | null> {
+  const ext = path.extname(name).toLowerCase();
+  const type = Object.keys(IMAGE_TYPES).find((t) => IMAGE_TYPES[t] === ext) ?? "image/png";
+  try {
+    const data = await readFile(path.join(uploadDir(), path.basename(name)));
+    return `data:${type};base64,${data.toString("base64")}`;
+  } catch (err) {
+    console.error(`Export: could not read the screenshot ${name}:`, err);
+    return null;
   }
 }
