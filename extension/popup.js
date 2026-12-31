@@ -23,7 +23,9 @@ async function refreshUI() {
     const { recording } = await chrome.runtime.sendMessage({ type: "SOPHUB_GET_STATE" });
     toggleBtn.textContent = recording ? "Stop recording" : "Start recording";
     const { sophubSteps = [] } = await chrome.storage.local.get("sophubSteps");
-    statusEl.textContent = `${sophubSteps.length} step(s) captured`;
+    const { sophubCaptureError } = await chrome.storage.session.get("sophubCaptureError");
+    statusEl.textContent =
+      `${sophubSteps.length} step(s) captured` + (sophubCaptureError ? `. A click was not saved: ${sophubCaptureError}` : "");
   } else {
     loginView.style.display = "block";
     recordView.style.display = "none";
@@ -75,7 +77,7 @@ document.getElementById("logoutBtn").addEventListener("click", async () => {
       headers: { Authorization: `Bearer ${sophubToken}` },
     }).catch(() => undefined);
   }
-  await chrome.storage.local.remove(["sophubToken", "sophubWorkspaceId"]);
+  await chrome.storage.local.remove(["sophubToken", "sophubWorkspaceId", "sophubUploadGuideId"]);
   await refreshUI();
 });
 
@@ -87,42 +89,76 @@ toggleBtn.addEventListener("click", async () => {
 
 document.getElementById("clearBtn").addEventListener("click", async () => {
   await chrome.storage.local.set({ sophubSteps: [] });
+  await chrome.storage.local.remove("sophubUploadGuideId");
+  await chrome.storage.session.remove("sophubCaptureError");
+  await chrome.action.setBadgeText({ text: "" });
   await refreshUI();
 });
 
-document.getElementById("uploadBtn").addEventListener("click", async () => {
-  const { sophubServerUrl, sophubToken, sophubWorkspaceId, sophubSteps = [] } = await chrome.storage.local.get([
-    "sophubServerUrl",
-    "sophubToken",
-    "sophubWorkspaceId",
-    "sophubSteps",
-  ]);
+// The server takes at most 20 MB per request, so a long recording goes up in parts.
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+/** How many steps from the start of the list fit in one request (at least one). */
+function countForOneUpload(steps) {
+  let bytes = 0;
+  let count = 0;
+  for (const step of steps) {
+    bytes += new Blob([JSON.stringify(step)]).size;
+    if (count && bytes > MAX_UPLOAD_BYTES) break;
+    count++;
+  }
+  return count;
+}
+
+/** Uploads some steps into guideId, or into a new guide without one, and returns the guide's id. */
+async function uploadSteps(steps, guideId) {
+  const { sophubServerUrl, sophubToken, sophubWorkspaceId } = await getConfig();
+  const res = await fetch(`${sophubServerUrl}/capture/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${sophubToken}` },
+    body: JSON.stringify({
+      ...(guideId ? { guideId } : { workspaceId: sophubWorkspaceId, guideTitle: guideTitleInput.value || "Captured Guide" }),
+      steps,
+    }),
+  });
+  if (res.status === 401) {
+    await chrome.storage.local.remove(["sophubToken", "sophubWorkspaceId"]);
+    await refreshUI();
+    throw new Error("Signed out (the sign-in was revoked). Log in again; your captured steps are kept.");
+  }
+  // The guide of an earlier, unfinished upload is gone: put the rest in a new one.
+  if (res.status === 404 && guideId) return uploadSteps(steps, undefined);
+  if (!res.ok) throw new Error((await res.json()).error || "Upload failed");
+  return (await res.json()).guideId;
+}
+
+const uploadBtn = document.getElementById("uploadBtn");
+uploadBtn.addEventListener("click", async () => {
+  const { sophubSteps = [], sophubUploadGuideId } = await chrome.storage.local.get(["sophubSteps", "sophubUploadGuideId"]);
   if (!sophubSteps.length) {
     statusEl.textContent = "Nothing to upload yet.";
     return;
   }
-  statusEl.textContent = "Uploading...";
+  const clearBtn = document.getElementById("clearBtn");
+  uploadBtn.disabled = clearBtn.disabled = true;
   try {
-    const res = await fetch(`${sophubServerUrl}/capture/batch`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${sophubToken}` },
-      body: JSON.stringify({
-        workspaceId: sophubWorkspaceId,
-        guideTitle: guideTitleInput.value || "Captured Guide",
-        steps: sophubSteps,
-      }),
-    });
-    if (res.status === 401) {
-      await chrome.storage.local.remove(["sophubToken", "sophubWorkspaceId"]);
-      await refreshUI();
-      throw new Error("Signed out (the sign-in was revoked). Log in again; your captured steps are kept.");
+    let guideId = sophubUploadGuideId;
+    for (let done = 0; done < sophubSteps.length; ) {
+      statusEl.textContent = `Uploading... ${done} of ${sophubSteps.length}`;
+      const count = countForOneUpload(sophubSteps.slice(done));
+      guideId = await uploadSteps(sophubSteps.slice(done, done + count), guideId);
+      // Remembered with the steps that are left, so a failed upload can go on in the same guide.
+      await chrome.storage.local.set({ sophubUploadGuideId: guideId });
+      const dropped = await chrome.runtime.sendMessage({ type: "SOPHUB_DROP_STEPS", count });
+      if (!dropped.ok) throw new Error(dropped.reason);
+      done += count;
     }
-    if (!res.ok) throw new Error((await res.json()).error || "Upload failed");
-    const data = await res.json();
-    await chrome.storage.local.set({ sophubSteps: [] });
-    statusEl.textContent = `Uploaded! Open SOP-Hub to edit guide ${data.guideId}.`;
+    await chrome.storage.local.remove("sophubUploadGuideId");
+    statusEl.textContent = `Uploaded! Open SOP-Hub to edit guide ${guideId}.`;
   } catch (err) {
     statusEl.textContent = "Error: " + err.message;
+  } finally {
+    uploadBtn.disabled = clearBtn.disabled = false;
   }
 });
 

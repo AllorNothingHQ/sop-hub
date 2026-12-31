@@ -90,3 +90,103 @@ test("extension: recording goes on after Chrome stops the idle service worker", 
   b.startWorker();
   assert.equal((await b.click()).ok, false, "stopped stays stopped");
 });
+
+test("extension: storage is not capped at 10 MB, and a step that cannot be saved is reported", async () => {
+  assert.ok(JSON.parse(source("manifest.json")).permissions.includes("unlimitedStorage"));
+
+  const b = new Browser();
+  await b.send({ type: "SOPHUB_SET_RECORDING", recording: true });
+  await b.click();
+  b.setFails = true;
+  const r = await b.click();
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /quota/i);
+  assert.equal(b.badge, "!", "visible without opening the popup");
+  b.setFails = false;
+  const popup = await openPopup(b, async () => reply(500, {}));
+  assert.match(popup.status(), /1 step\(s\) captured.*quota/i);
+  assert.equal((await b.click()).ok, true, "later clicks are captured again");
+});
+
+test("extension: clicks close together are all kept", async () => {
+  const b = new Browser();
+  await b.send({ type: "SOPHUB_SET_RECORDING", recording: true });
+  await Promise.all([1, 2, 3, 4].map((n) => b.click(n)));
+  assert.deepEqual(b.local.sophubSteps.map((s: any) => s.instruction), [1, 2, 3, 4].map((n) => `On "Page ${n}"`));
+});
+
+const reply = (status: number, json: any) => ({ status, ok: status < 400, json: async () => json });
+
+/** Runs popup.js with stand-ins for its page elements and for fetch. */
+async function openPopup(b: Browser, fetch: (url: string, init: any) => Promise<any>) {
+  const elements: Record<string, any> = {};
+  const element = (id: string) =>
+    (elements[id] ??= { value: "", textContent: "", disabled: false, style: {}, addEventListener(_: string, h: () => Promise<void>) { this.click = h; } });
+  b.local.sophubServerUrl ??= "http://sophub.test";
+  b.local.sophubToken ??= "sh_test";
+  b.local.sophubWorkspaceId ??= "workspace-1";
+  vm.runInNewContext(source("popup.js"), { chrome: b.chrome(), document: { getElementById: element }, fetch, console, Blob, setTimeout });
+  await new Promise((r) => setTimeout(r, 20));
+  return { status: () => elements.status.textContent as string, press: (id: string) => elements[id].click() as Promise<void> };
+}
+
+const MB = 1024 * 1024;
+const bigStep = (title: string, size = 6 * MB) => ({ title, instruction: "", screenshotBase64: "A".repeat(size) });
+
+/** A stand-in SOP-Hub that keeps guides and refuses bodies over 20 MB, as express.json does. */
+function fakeServer(onBatch: (n: number) => void | Promise<void> = () => undefined) {
+  const guides: Record<string, string[]> = {};
+  let calls = 0;
+  let made = 0;
+  const fetch = async (_url: string, init: any) => {
+    await onBatch(++calls);
+    if (init.body.length > 20 * MB) return reply(413, { error: "request entity too large" });
+    const body = JSON.parse(init.body);
+    if (body.guideId && !guides[body.guideId]) return reply(404, { error: "Guide not found" });
+    const guideId = body.guideId ?? `guide-${++made}`;
+    (guides[guideId] ??= []).push(...body.steps.map((s: any) => s.title));
+    return reply(201, { guideId });
+  };
+  return { guides, fetch };
+}
+
+test("extension: a recording over the server's 20 MB limit is uploaded in parts into one guide", async () => {
+  const b = new Browser();
+  b.local.sophubSteps = ["a", "b", "c", "d", "e"].map((t) => bigStep(t));
+  await b.send({ type: "SOPHUB_SET_RECORDING", recording: true });
+  // A click made while the upload runs must survive it.
+  const server = fakeServer(async (n) => void (n === 1 && (await b.click(9))));
+  const popup = await openPopup(b, server.fetch);
+  await popup.press("uploadBtn");
+  assert.deepEqual(server.guides, { "guide-1": ["a", "b", "c", "d", "e"] }, popup.status());
+  assert.match(popup.status(), /guide-1/);
+  assert.deepEqual(b.local.sophubSteps.map((s: any) => s.instruction), ['On "Page 9"']);
+
+  await popup.press("uploadBtn");
+  assert.equal(Object.keys(server.guides).length, 2, "the next upload is a new guide");
+});
+
+test("extension: an upload that stops halfway goes on in the same guide, without doubles", async () => {
+  const b = new Browser();
+  b.local.sophubSteps = ["a", "b", "c", "d"].map((t) => bigStep(t));
+  const server = fakeServer((n) => {
+    if (n === 2) throw new Error("network down");
+  });
+  const popup = await openPopup(b, server.fetch);
+  await popup.press("uploadBtn");
+  assert.match(popup.status(), /network down/);
+  assert.deepEqual(b.local.sophubSteps.map((s: any) => s.title), ["c", "d"], "steps not uploaded are kept");
+  await popup.press("uploadBtn");
+  assert.deepEqual(server.guides, { "guide-1": ["a", "b", "c", "d"] });
+});
+
+test("extension: when the half-uploaded guide was deleted, the rest goes into a new guide", async () => {
+  const b = new Browser();
+  b.local.sophubSteps = [bigStep("c", 10)];
+  b.local.sophubUploadGuideId = "deleted-guide";
+  const server = fakeServer();
+  const popup = await openPopup(b, server.fetch);
+  await popup.press("uploadBtn");
+  assert.deepEqual(server.guides, { "guide-1": ["c"] }, popup.status());
+  assert.equal(b.local.sophubSteps.length, 0);
+});
